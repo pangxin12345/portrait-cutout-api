@@ -37,7 +37,7 @@ python3 "$SCRIPT" ./photos -r --out-dir ./cutouts --concurrency 2 --json-report 
 
 | 参数 | 说明 | 默认值 |
 |---|---|---|
-| `--model` | `portrait-cutout-hq`（2048 最高精度发丝）或 `portrait-cutout-fast`（1024 更快） | `portrait-cutout-hq` |
+| `--model` | `portrait-cutout-fast`（1024+全分辨率 ViTMatte，约 23 秒，推荐）或 `portrait-cutout-hq`（2048 极致精度，约 78 秒） | `portrait-cutout-fast` |
 | `--out-dir` | 批量输出根目录；不传则输出到原图同目录 | 原图同目录 |
 | `--suffix` | 输出文件名后缀（`.png` 前） | `_cutout` |
 | `--bg` | 可选纯色底（如 `blue`、`white`、`red`、`#3c78dc`）；留空输出透明背景 | 空（透明底） |

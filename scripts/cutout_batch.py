@@ -187,7 +187,7 @@ def main():
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: alongside each source image)")
     parser.add_argument("--suffix", default="_cutout", help="Filename suffix before .png (default: _cutout)")
     parser.add_argument("--recursive", "-r", action="store_true", help="Scan input directories recursively")
-    parser.add_argument("--model", default=os.environ.get("PORTRAIT_CUTOUT_MODEL", "portrait-cutout-hq"), help="Model name (portrait-cutout-hq or portrait-cutout-fast)")
+    parser.add_argument("--model", default=os.environ.get("PORTRAIT_CUTOUT_MODEL", "portrait-cutout-fast"), help="Model name (portrait-cutout-fast or portrait-cutout-hq)")
     parser.add_argument("--bg", default="", help="Optional background color (e.g. #3c78dc, white, blue, red); empty for transparent PNG")
     parser.add_argument("--base-url", default=os.environ.get("PORTRAIT_CUTOUT_API_BASE") or os.environ.get("OPENAI_BASE_URL") or "https://modelflux.cn/v1")
     parser.add_argument("--api-key", default=os.environ.get("PORTRAIT_CUTOUT_API_KEY") or os.environ.get("OPENAI_API_KEY") or "")
