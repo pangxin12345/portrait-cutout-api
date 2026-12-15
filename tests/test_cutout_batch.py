@@ -1,0 +1,122 @@
+import base64
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+CLI = Path(__file__).resolve().parents[1] / "scripts" / "cutout_batch.py"
+# Minimal valid 1x1 transparent PNG
+SAMPLE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+
+class MockHandler(BaseHTTPRequestHandler):
+    seen_auth = []
+    seen_paths = []
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        MockHandler.seen_auth.append(self.headers.get("Authorization"))
+        MockHandler.seen_paths.append(self.path)
+        if self.headers.get("Authorization") != "Bearer test-key":
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"error":"unauthorized"}')
+            return
+        body = json.dumps({
+            "created": 1700000000,
+            "data": [{"b64_json": base64.b64encode(SAMPLE_PNG).decode("ascii")}],
+            "meta": {"model": "portrait-cutout-hq", "elapsed_ms": 12},
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        return
+
+
+class BatchClientTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        MockHandler.seen_auth.clear()
+        MockHandler.seen_paths.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "in" / "sub").mkdir(parents=True)
+        (self.root / "in" / "a.jpg").write_bytes(b"fake-jpg-a")
+        (self.root / "in" / "sub" / "b.png").write_bytes(b"fake-png-b")
+        (self.root / "in" / "note.txt").write_text("ignore me", encoding="utf-8")
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(CLI), *map(str, args)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    def test_batch_recursive_and_skip_existing(self):
+        out_dir = self.root / "out"
+        report = self.root / "report.json"
+        res = self.run_cli(
+            self.root / "in", "-r",
+            "--out-dir", out_dir,
+            "--base-url", f"http://127.0.0.1:{self.port}/v1",
+            "--api-key", "test-key",
+            "--concurrency", "2",
+            "--json-report", report,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual((out_dir / "a_cutout.png").read_bytes(), SAMPLE_PNG)
+        self.assertEqual((out_dir / "sub" / "b_cutout.png").read_bytes(), SAMPLE_PNG)
+        self.assertEqual(len(MockHandler.seen_paths), 2)
+        self.assertTrue(all(p == "/v1/images/edits" for p in MockHandler.seen_paths))
+        data = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(data["summary"], {"total": 2, "ok": 2, "skipped": 0, "failed": 0})
+
+        # Second run with --skip-existing should not hit the API again
+        MockHandler.seen_paths.clear()
+        res2 = self.run_cli(
+            self.root / "in", "-r",
+            "--out-dir", out_dir,
+            "--base-url", f"http://127.0.0.1:{self.port}/v1",
+            "--api-key", "test-key",
+            "--skip-existing",
+        )
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 0)
+
+    def test_rejects_bad_key(self):
+        res = self.run_cli(
+            self.root / "in" / "a.jpg",
+            "--base-url", f"http://127.0.0.1:{self.port}",
+            "--api-key", "wrong-key",
+            "--retries", "0",
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse((self.root / "in" / "a_cutout.png").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,51 @@
+---
+name: portrait-cutout-api
+description: Call the remote portrait cutout API (OpenAI-compatible /v1/images/edits via new-api) to remove backgrounds from single or batch portrait photos with fine hair detail and transparent PNG output. Contains no local models and requires only Python 3 standard library. Use for 远程人像抠图、批量抠图、调用接口发丝抠图、透明底批量处理.
+---
+
+# 人像抠图（远程接口 / 批量版）
+
+通过 OpenAI 兼容的 `/v1/images/edits` 接口（接入 `new-api`）完成高精度人像发丝抠图，输出透明背景 PNG。**本 Skill 不包含任何本地模型，也不依赖 PyTorch/OpenCV/Pillow，仅需 Python 3 标准库**，适合在客户端 Codex 直接使用。
+
+把 `SCRIPT` 设成本 Skill 目录下 `scripts/cutout_batch.py` 的绝对路径。
+
+## 1. 配置接口与密钥
+
+首次使用前设置环境变量（或在命令行传 `--base-url` / `--api-key`）：
+
+```bash
+export PORTRAIT_CUTOUT_API_BASE="https://modelflux.cn/v1"
+export PORTRAIT_CUTOUT_API_KEY="sk-你的new-api令牌"
+```
+
+（若未设 `PORTRAIT_CUTOUT_API_*`，脚本会自动回退读取 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。）
+
+## 2. 单张与批量抠图
+
+```bash
+# 单张抠图（输出同目录 photo_cutout.png）
+python3 "$SCRIPT" photo.jpg
+
+# 批量处理整个文件夹（支持并发与跳过已生成文件）
+python3 "$SCRIPT" ./photos --out-dir ./cutouts --concurrency 2 --skip-existing
+
+# 递归处理子目录并保留目录结构 + 导出执行报告
+python3 "$SCRIPT" ./photos -r --out-dir ./cutouts --concurrency 2 --json-report ./cutouts/report.json
+```
+
+## 3. 常用参数
+
+| 参数 | 说明 | 默认值 |
+|---|---|---|
+| `--model` | `portrait-cutout-hq`（2048 最高精度发丝）或 `portrait-cutout-fast`（1024 更快） | `portrait-cutout-hq` |
+| `--out-dir` | 批量输出根目录；不传则输出到原图同目录 | 原图同目录 |
+| `--suffix` | 输出文件名后缀（`.png` 前） | `_cutout` |
+| `--bg` | 可选纯色底（如 `blue`、`white`、`red`、`#3c78dc`）；留空输出透明背景 | 空（透明底） |
+| `--concurrency` | 批量并发数（建议 2–4，避免打满服务端队列） | `2` |
+| `--skip-existing` | 已存在目标文件时跳过，方便断点续跑 | 关闭 |
+| `--overwrite` | 允许覆盖已存在的输出文件 | 关闭 |
+| `--timeout` | 单张超时秒数 | `180` |
+
+## 4. 交付核对
+
+命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有失败条目，先检查 Key 余额、模型权限或网络，再加 `--skip-existing` 重跑补齐。
