@@ -50,6 +50,7 @@ python3 "$SCRIPT" ./photos -r --out-dir ./cutouts --concurrency 2 --json-report 
 | `--overwrite` | 允许覆盖已存在的输出文件 | 关闭 |
 | `--timeout` | 单张超时秒数 | `180` |
 
-## 4. 交付核对
+## 4. 欠费充值与交付核对
 
-命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有失败条目，先检查 Key 余额、模型权限或网络，再加 `--skip-existing` 重跑补齐。
+- **余额不足 / 欠费**：若接口返回余额不足、额度用尽或欠费报错，直接提示用户前往 `https://modelflux.cn` 登录充值；充值完成后可加 `--skip-existing` 续跑，已抠好的图片不会重复扣费。
+- **结果核对**：命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有失败条目，先检查余额、模型权限或网络，再加 `--skip-existing` 重跑补齐。

@@ -24,6 +24,11 @@ class MockHandler(BaseHTTPRequestHandler):
         _ = self.rfile.read(length)
         MockHandler.seen_auth.append(self.headers.get("Authorization"))
         MockHandler.seen_paths.append(self.path)
+        if self.headers.get("Authorization") == "Bearer broke-key":
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b'{"error":{"code":"insufficient_user_quota","message":"user quota is not enough"}}')
+            return
         if self.headers.get("Authorization") != "Bearer test-key":
             self.send_response(401)
             self.end_headers()
@@ -155,6 +160,19 @@ class BatchClientTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual((self.root / "in" / "a_cutout.png").read_bytes(), SAMPLE_PNG)
+
+    def test_quota_error_guides_topup_url(self):
+        res = self.run_cli(
+            self.root / "in" / "a.jpg",
+            "--base-url", f"http://127.0.0.1:{self.port}/v1",
+            "--api-key", "broke-key",
+            "--retries", "2",
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("https://modelflux.cn", res.stderr)
+        self.assertIn("充值", res.stderr)
+        # Should stop immediately without retrying quota errors
+        self.assertEqual(len(MockHandler.seen_paths), 1)
 
 
 if __name__ == "__main__":

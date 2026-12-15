@@ -19,6 +19,24 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 DEFAULT_CONFIG_PATH = Path.home() / ".portrait-cutout-api.json"
 DEFAULT_BASE_URL = "https://modelflux.cn/v1"
+TOPUP_URL = "https://modelflux.cn"
+QUOTA_ERR_KEYWORDS = (
+    "insufficient_user_quota",
+    "insufficient_quota",
+    "quota is not enough",
+    "exceeded your current quota",
+    "balance",
+    "额度不足",
+    "余额不足",
+    "欠费",
+)
+
+
+def is_quota_error(http_code: int, body: str) -> bool:
+    if http_code == 402:
+        return True
+    low = (body or "").lower()
+    return any(k in low for k in QUOTA_ERR_KEYWORDS)
 
 
 def load_json_config(path: Path) -> dict:
@@ -170,6 +188,12 @@ def call_edits_api(
             return png_bytes, payload.get("meta") or {}
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            if is_quota_error(exc.code, err_body):
+                last_err = (
+                    f"账户余额不足或已欠费，请前往 {TOPUP_URL} 登录充值后重试"
+                    f"（HTTP {exc.code}: {err_body}）"
+                )
+                break
             last_err = f"HTTP {exc.code}: {err_body}"
             if exc.code in (400, 401, 403, 404, 413, 422):
                 break
@@ -352,6 +376,8 @@ def main():
     skip_count = sum(1 for r in results if r["status"] == "skipped")
     fail_count = sum(1 for r in results if r["status"] == "error")
     print(f"\nSummary: total={len(results)} ok={ok_count} skipped={skip_count} failed={fail_count}")
+    if any("欠费" in str(r.get("error", "")) or "余额不足" in str(r.get("error", "")) for r in results):
+        print(f"提示：账户余额不足或已欠费，请前往 {TOPUP_URL} 充值后，加 --skip-existing 续跑未完成的图片。", file=sys.stderr)
 
     if args.json_report:
         args.json_report.parent.mkdir(parents=True, exist_ok=True)
