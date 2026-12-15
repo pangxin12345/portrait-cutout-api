@@ -17,6 +17,68 @@ from pathlib import Path
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+DEFAULT_CONFIG_PATH = Path.home() / ".portrait-cutout-api.json"
+DEFAULT_BASE_URL = "https://modelflux.cn/v1"
+
+
+def load_json_config(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_codex_fallback() -> tuple:
+    """Read base_url and api_key from ~/.codex/{config.toml,auth.json} when available."""
+    codex_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    base_url = ""
+    api_key = ""
+
+    auth_file = codex_dir / "auth.json"
+    if auth_file.is_file():
+        try:
+            auth = json.loads(auth_file.read_text(encoding="utf-8"))
+            if isinstance(auth, dict):
+                api_key = str(auth.get("OPENAI_API_KEY") or "").strip()
+        except Exception:
+            pass
+
+    cfg_file = codex_dir / "config.toml"
+    if cfg_file.is_file():
+        try:
+            import tomllib
+            cfg = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+            provider = cfg.get("model_provider")
+            providers = cfg.get("model_providers") or {}
+            if provider and isinstance(providers.get(provider), dict):
+                p = providers[provider]
+                base_url = str(p.get("base_url") or "").strip()
+                env_key = str(p.get("env_key") or "").strip()
+                if not api_key and env_key:
+                    api_key = os.environ.get(env_key, "").strip()
+        except Exception:
+            pass
+
+    return base_url, api_key
+
+
+def save_user_config(path: Path, base_url: str, api_key: str, model: str):
+    existing = load_json_config(path)
+    if base_url:
+        existing["base_url"] = base_url
+    if api_key:
+        existing["api_key"] = api_key
+    if model:
+        existing["model"] = model
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def build_opener(endpoint: str):
@@ -183,14 +245,16 @@ def process_one(src: Path, dest: Path, endpoint: str, api_key: str, model: str, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", nargs="+", help="One or more image files or directories")
+    parser.add_argument("inputs", nargs="*", help="One or more image files or directories")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help=f"Config JSON path (default: {DEFAULT_CONFIG_PATH})")
+    parser.add_argument("--save-config", action="store_true", help="Save --base-url / --api-key / --model into config JSON and exit")
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: alongside each source image)")
     parser.add_argument("--suffix", default="_cutout", help="Filename suffix before .png (default: _cutout)")
     parser.add_argument("--recursive", "-r", action="store_true", help="Scan input directories recursively")
-    parser.add_argument("--model", default=os.environ.get("PORTRAIT_CUTOUT_MODEL", "portrait-cutout-fast"), help="Model name (portrait-cutout-fast or portrait-cutout-hq)")
+    parser.add_argument("--model", default="", help="Model name (portrait-cutout-fast or portrait-cutout-hq)")
     parser.add_argument("--bg", default="", help="Optional background color (e.g. #3c78dc, white, blue, red); empty for transparent PNG")
-    parser.add_argument("--base-url", default=os.environ.get("PORTRAIT_CUTOUT_API_BASE") or os.environ.get("OPENAI_BASE_URL") or "https://modelflux.cn/v1")
-    parser.add_argument("--api-key", default=os.environ.get("PORTRAIT_CUTOUT_API_KEY") or os.environ.get("OPENAI_API_KEY") or "")
+    parser.add_argument("--base-url", default="")
+    parser.add_argument("--api-key", default="")
     parser.add_argument("--concurrency", type=int, default=2, help="Parallel API requests (default: 2)")
     parser.add_argument("--timeout", type=float, default=180.0, help="Per-request timeout in seconds (default: 180)")
     parser.add_argument("--retries", type=int, default=2, help="Retries on transient errors (default: 2)")
@@ -199,10 +263,55 @@ def main():
     parser.add_argument("--json-report", type=Path, default=None, help="Optional path to save JSON batch report")
     args = parser.parse_args()
 
-    if not args.api_key:
-        parser.exit(2, "Missing API key: set PORTRAIT_CUTOUT_API_KEY (or OPENAI_API_KEY) or pass --api-key.\n")
+    cfg_path = args.config.expanduser()
+    if args.save_config:
+        save_user_config(
+            cfg_path,
+            base_url=args.base_url or DEFAULT_BASE_URL,
+            api_key=args.api_key,
+            model=args.model or "portrait-cutout-fast",
+        )
+        print(f"Saved config to {cfg_path}")
+        return
 
-    endpoint = normalize_edits_url(args.base_url)
+    if not args.inputs:
+        parser.exit(2, "Provide at least one input image or directory (or use --save-config).\n")
+
+    user_cfg = load_json_config(cfg_path)
+    codex_base, codex_key = load_codex_fallback()
+
+    base_url = (
+        args.base_url
+        or os.environ.get("PORTRAIT_CUTOUT_API_BASE")
+        or user_cfg.get("base_url")
+        or os.environ.get("OPENAI_BASE_URL")
+        or codex_base
+        or DEFAULT_BASE_URL
+    )
+    api_key = (
+        args.api_key
+        or os.environ.get("PORTRAIT_CUTOUT_API_KEY")
+        or user_cfg.get("api_key")
+        or os.environ.get("OPENAI_API_KEY")
+        or codex_key
+        or ""
+    )
+    model = (
+        args.model
+        or os.environ.get("PORTRAIT_CUTOUT_MODEL")
+        or user_cfg.get("model")
+        or "portrait-cutout-fast"
+    )
+
+    if not api_key:
+        parser.exit(
+            2,
+            f"Missing API key. Save once with:\n"
+            f"  python3 {Path(__file__).name} --save-config --api-key 'sk-...'\n"
+            f"or set PORTRAIT_CUTOUT_API_KEY / OPENAI_API_KEY.\n",
+        )
+
+    endpoint = normalize_edits_url(base_url)
     try:
         jobs = collect_inputs(args.inputs, recursive=args.recursive)
     except FileNotFoundError as exc:
@@ -221,7 +330,7 @@ def main():
             dest = resolve_output_path(src, root, out_dir, args.suffix)
             fut = pool.submit(
                 process_one,
-                src, dest, endpoint, args.api_key, args.model, args.bg,
+                src, dest, endpoint, api_key, model, args.bg,
                 args.timeout, args.retries, args.overwrite, args.skip_existing,
             )
             future_map[fut] = src
@@ -244,7 +353,7 @@ def main():
         args.json_report.parent.mkdir(parents=True, exist_ok=True)
         args.json_report.write_text(json.dumps({
             "endpoint": endpoint,
-            "model": args.model,
+            "model": model,
             "summary": {"total": len(results), "ok": ok_count, "skipped": skip_count, "failed": fail_count},
             "results": results,
         }, ensure_ascii=False, indent=2), encoding="utf-8")

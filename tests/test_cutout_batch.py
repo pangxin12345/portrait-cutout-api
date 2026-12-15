@@ -117,6 +117,22 @@ class BatchClientTest(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertFalse((self.root / "in" / "a_cutout.png").exists())
 
+    def test_save_and_load_config_file(self):
+        cfg = self.root / "user-config.json"
+        r1 = self.run_cli(
+            "--save-config",
+            "--config", cfg,
+            "--base-url", f"http://127.0.0.1:{self.port}/v1",
+            "--api-key", "test-key",
+            "--model", "portrait-cutout-fast",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertTrue(cfg.is_file())
+
+        r2 = self.run_cli(self.root / "in" / "a.jpg", "--config", cfg)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertEqual((self.root / "in" / "a_cutout.png").read_bytes(), SAMPLE_PNG)
+
 
 if __name__ == "__main__":
     unittest.main()

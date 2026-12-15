@@ -9,16 +9,20 @@ description: Call the remote portrait cutout API (OpenAI-compatible /v1/images/e
 
 把 `SCRIPT` 设成本 Skill 目录下 `scripts/cutout_batch.py` 的绝对路径。
 
-## 1. 配置接口与密钥
+## 1. 配置接口与密钥（配一次永久生效）
 
-首次使用前设置环境变量（或在命令行传 `--base-url` / `--api-key`）：
+如果客户本来就在用 `https://modelflux.cn` 跑 Codex（已配好 `OPENAI_API_KEY` 或 `~/.codex/auth.json` + `~/.codex/config.toml`），**无需重复配置，直接调用即可**。
+
+如果要单独指定抠图专用 Key，运行一次 `--save-config` 存到用户目录下的 `~/.portrait-cutout-api.json`（权限 `600`，不放进 Skill 或项目目录）：
 
 ```bash
-export PORTRAIT_CUTOUT_API_BASE="https://modelflux.cn/v1"
-export PORTRAIT_CUTOUT_API_KEY="sk-你的new-api令牌"
+python3 "$SCRIPT" --save-config \
+  --base-url "https://modelflux.cn/v1" \
+  --api-key "sk-你的new-api令牌" \
+  --model portrait-cutout-fast
 ```
 
-（若未设 `PORTRAIT_CUTOUT_API_*`，脚本会自动回退读取 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。）
+读取优先级：命令行参数 > `PORTRAIT_CUTOUT_API_*` 环境变量 > `~/.portrait-cutout-api.json` > `OPENAI_*` 环境变量 > `~/.codex/{auth.json,config.toml}`。
 
 ## 2. 单张与批量抠图
 
