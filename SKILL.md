@@ -1,6 +1,6 @@
 ---
 name: portrait-cutout-api
-description: Call the remote portrait cutout API (OpenAI-compatible /v1/images/edits via new-api) to remove backgrounds from single or batch portrait photos with fine hair detail and transparent PNG output. Contains no local models and requires only Python 3 standard library. Use for 远程人像抠图、批量抠图、调用接口发丝抠图、透明底批量处理.
+description: 人像发丝级透明底抠图（支持单张与文件夹批量处理），通过远程接口直接出图，无需本地模型或额外依赖。用户说“抠图”“帮我抠个图”“去背景”“透明底”“人像抠图”“发丝抠图”“批量抠图”“证件照换底”时优先调用本技能。
 ---
 
 # 人像抠图（远程接口 / 批量版）
