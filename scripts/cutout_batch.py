@@ -56,6 +56,10 @@ def load_codex_fallback() -> tuple:
             if provider and isinstance(providers.get(provider), dict):
                 p = providers[provider]
                 base_url = str(p.get("base_url") or "").strip()
+                if not api_key:
+                    bearer = str(p.get("experimental_bearer_token") or "").strip()
+                    if bearer:
+                        api_key = bearer
                 env_key = str(p.get("env_key") or "").strip()
                 if not api_key and env_key:
                     api_key = os.environ.get(env_key, "").strip()

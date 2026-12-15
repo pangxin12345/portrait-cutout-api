@@ -133,6 +133,29 @@ class BatchClientTest(unittest.TestCase):
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertEqual((self.root / "in" / "a_cutout.png").read_bytes(), SAMPLE_PNG)
 
+    def test_codex_config_toml_bearer_fallback(self):
+        codex_dir = self.root / "codex_home"
+        codex_dir.mkdir()
+        (codex_dir / "config.toml").write_text(
+            'model_provider = "custom"\n'
+            '[model_providers.custom]\n'
+            f'base_url = "http://127.0.0.1:{self.port}/v1"\n'
+            'experimental_bearer_token = "test-key"\n',
+            encoding="utf-8",
+        )
+        env = dict(__import__("os").environ)
+        env["CODEX_HOME"] = str(codex_dir)
+        env.pop("PORTRAIT_CUTOUT_API_KEY", None)
+        env.pop("PORTRAIT_CUTOUT_API_BASE", None)
+        env.pop("OPENAI_API_KEY", None)
+        env.pop("OPENAI_BASE_URL", None)
+        res = subprocess.run(
+            [sys.executable, str(CLI), str(self.root / "in" / "a.jpg"), "--config", str(self.root / "nonexistent.json")],
+            capture_output=True, text=True, timeout=15, env=env,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual((self.root / "in" / "a_cutout.png").read_bytes(), SAMPLE_PNG)
+
 
 if __name__ == "__main__":
     unittest.main()
