@@ -24,6 +24,11 @@ class MockHandler(BaseHTTPRequestHandler):
         _ = self.rfile.read(length)
         MockHandler.seen_auth.append(self.headers.get("Authorization"))
         MockHandler.seen_paths.append(self.path)
+        if self.headers.get("Authorization") == "Bearer expired-key":
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b'{"error":{"code":"invalid_api_key","message":"token has expired"}}')
+            return
         if self.headers.get("Authorization") == "Bearer broke-key":
             self.send_response(403)
             self.end_headers()
@@ -76,6 +81,7 @@ class BatchClientTest(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run(
             [sys.executable, str(CLI), *map(str, args)],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=15,
@@ -168,10 +174,36 @@ class BatchClientTest(unittest.TestCase):
             "--api-key", "broke-key",
             "--retries", "2",
         )
-        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 4, res.stdout + res.stderr)
         self.assertIn("https://modelflux.cn", res.stderr)
-        self.assertIn("充值", res.stderr)
+        self.assertIn("QUOTA_REQUIRED", res.stderr)
         # Should stop immediately without retrying quota errors
+        self.assertEqual(len(MockHandler.seen_paths), 1)
+
+    def test_missing_or_expired_key_returns_auth_required(self):
+        # 1. Missing key (non-TTY) -> exit code 3 + AUTH_REQUIRED
+        empty_codex = self.root / "empty_codex"
+        empty_codex.mkdir()
+        env = dict(__import__("os").environ)
+        env["CODEX_HOME"] = str(empty_codex)
+        for k in ("PORTRAIT_CUTOUT_API_KEY", "PORTRAIT_CUTOUT_API_BASE", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+            env.pop(k, None)
+        res_missing = subprocess.run(
+            [sys.executable, str(CLI), "--no-prompt", str(self.root / "in" / "a.jpg"), "--config", str(self.root / "none.json")],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env,
+        )
+        self.assertEqual(res_missing.returncode, 3, res_missing.stdout + res_missing.stderr)
+        self.assertIn("AUTH_REQUIRED", res_missing.stderr)
+
+        # 2. Expired key (HTTP 403 token expired) -> exit code 3 + AUTH_REQUIRED
+        res_exp = self.run_cli(
+            self.root / "in" / "a.jpg",
+            "--base-url", f"http://127.0.0.1:{self.port}/v1",
+            "--api-key", "expired-key",
+            "--retries", "2",
+        )
+        self.assertEqual(res_exp.returncode, 3, res_exp.stdout + res_exp.stderr)
+        self.assertIn("AUTH_REQUIRED", res_exp.stderr)
         self.assertEqual(len(MockHandler.seen_paths), 1)
 
 

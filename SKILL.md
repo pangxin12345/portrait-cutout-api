@@ -9,32 +9,34 @@ description: 人像发丝级透明底抠图（支持单张与文件夹批量处�
 
 把 `SCRIPT` 设成本 Skill 目录下 `scripts/cutout_batch.py` 的绝对路径。
 
-## 1. 配置接口与密钥（配一次永久生效）
-
-如果客户本来就在用 `https://modelflux.cn` 跑 Codex（已配好 `OPENAI_API_KEY` 或 `~/.codex/auth.json` + `~/.codex/config.toml`），**无需重复配置，直接调用即可**。
-
-如果要单独指定抠图专用 Key，运行一次 `--save-config` 存到用户目录下的 `~/.portrait-cutout-api.json`（权限 `600`，不放进 Skill 或项目目录）：
-
-```bash
-python3 "$SCRIPT" --save-config \
-  --base-url "https://modelflux.cn/v1" \
-  --api-key "sk-你的new-api令牌" \
-  --model portrait-cutout-fast
-```
+## 1. 密钥配置与异常重输（必须遵守）
 
 读取优先级：命令行参数 > `PORTRAIT_CUTOUT_API_*` 环境变量 > `~/.portrait-cutout-api.json` > `OPENAI_*` 环境变量 > `~/.codex/{auth.json,config.toml}`。
+
+- **本来就在用 `https://modelflux.cn` 跑 Codex 的客户**：自动复用现有配置，无需重复填 Key。
+- **首次没有 Key，或 Key 过期 / 无效 / 被禁用（脚本退出码 `3` 或输出 `AUTH_REQUIRED`）**：
+  1. **不要直接报错结束**，立刻弹出/提示用户输入（或重新输入）`https://modelflux.cn` 的 API Key（附上网址 `https://modelflux.cn` 方便新建或复制令牌）。
+  2. 收到用户提供的 Key 后，先保存到用户目录 `~/.portrait-cutout-api.json`（权限 `600`，绝不写入 Skill 或项目目录，也不在回复中回显明文 Key）：
+     ```bash
+     python3 "$SCRIPT" --save-config \
+       --base-url "https://modelflux.cn/v1" \
+       --api-key "<用户输入的Key>" \
+       --model portrait-cutout-fast
+     ```
+  3. 保存后**自动重试**刚才的抠图任务（批量任务加 `--skip-existing` 续跑）。
+- **交互式终端直接运行**：脚本在检测到缺 Key 或 Key 失效时，也会自动弹出隐藏输入的提示框让用户输入新 Key 并继续执行。
 
 ## 2. 单张与批量抠图
 
 ```bash
 # 单张抠图（输出同目录 photo_cutout.png）
-python3 "$SCRIPT" photo.jpg
+python3 "$SCRIPT" --no-prompt photo.jpg
 
 # 批量处理整个文件夹（支持并发与跳过已生成文件）
-python3 "$SCRIPT" ./photos --out-dir ./cutouts --concurrency 2 --skip-existing
+python3 "$SCRIPT" --no-prompt ./photos --out-dir ./cutouts --concurrency 2 --skip-existing
 
 # 递归处理子目录并保留目录结构 + 导出执行报告
-python3 "$SCRIPT" ./photos -r --out-dir ./cutouts --concurrency 2 --json-report ./cutouts/report.json
+python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --json-report ./cutouts/report.json
 ```
 
 ## 3. 常用参数
@@ -52,5 +54,5 @@ python3 "$SCRIPT" ./photos -r --out-dir ./cutouts --concurrency 2 --json-report 
 
 ## 4. 欠费充值与交付核对
 
-- **余额不足 / 欠费**：若接口返回余额不足、额度用尽或欠费报错，直接提示用户前往 `https://modelflux.cn` 登录充值；充值完成后可加 `--skip-existing` 续跑，已抠好的图片不会重复扣费。
-- **结果核对**：命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有失败条目，先检查余额、模型权限或网络，再加 `--skip-existing` 重跑补齐。
+- **余额不足 / 欠费（退出码 `4` 或输出 `QUOTA_REQUIRED`）**：直接提示用户前往 `https://modelflux.cn` 登录充值（或更换有余额的 Key）；充值完成后加 `--skip-existing` 续跑，已抠好的图片不会重复扣费。
+- **结果核对**：命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有其他失败条目，排查网络后加 `--skip-existing` 补齐。

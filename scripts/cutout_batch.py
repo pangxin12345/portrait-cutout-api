@@ -4,6 +4,7 @@
 import argparse
 import base64
 import concurrent.futures
+import getpass
 import json
 import mimetypes
 import os
@@ -20,6 +21,9 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 DEFAULT_CONFIG_PATH = Path.home() / ".portrait-cutout-api.json"
 DEFAULT_BASE_URL = "https://modelflux.cn/v1"
 TOPUP_URL = "https://modelflux.cn"
+EXIT_AUTH_ERROR = 3
+EXIT_QUOTA_ERROR = 4
+
 QUOTA_ERR_KEYWORDS = (
     "insufficient_user_quota",
     "insufficient_quota",
@@ -31,12 +35,67 @@ QUOTA_ERR_KEYWORDS = (
     "欠费",
 )
 
+AUTH_ERR_KEYWORDS = (
+    "invalid_api_key",
+    "invalid api key",
+    "invalid token",
+    "expired",
+    "unauthorized",
+    "authentication",
+    "token is disabled",
+    "token has expired",
+    "key is invalid",
+    "无效的令牌",
+    "令牌已过期",
+    "令牌已被禁用",
+    "令牌不存在",
+    "过期",
+    "无效",
+    "未提供令牌",
+)
+
+
+class AuthError(RuntimeError):
+    """Raised when the API key is missing, invalid, expired, or disabled."""
+
+
+class QuotaError(RuntimeError):
+    """Raised when the account balance or quota is insufficient."""
+
 
 def is_quota_error(http_code: int, body: str) -> bool:
     if http_code == 402:
         return True
     low = (body or "").lower()
     return any(k in low for k in QUOTA_ERR_KEYWORDS)
+
+
+def is_auth_error(http_code: int, body: str) -> bool:
+    if is_quota_error(http_code, body):
+        return False
+    if http_code == 401:
+        return True
+    if http_code == 403:
+        low = (body or "").lower()
+        return any(k in low for k in AUTH_ERR_KEYWORDS)
+    return False
+
+
+def prompt_for_key_interactive(cfg_path: Path, base_url: str, model: str, reason: str, allow_prompt: bool = True) -> str:
+    """Prompt for a new API key on interactive TTY, save to cfg_path, and return it."""
+    if not allow_prompt or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return ""
+    print(f"\n{reason}", file=sys.stderr)
+    print(f"可前往 {TOPUP_URL} 获取或新建 API Key（输入内容隐藏，直接回车取消）：", file=sys.stderr)
+    try:
+        new_key = getpass.getpass("请输入 modelflux.cn API Key (sk-...): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+    if not new_key:
+        return ""
+    save_user_config(cfg_path, base_url=base_url, api_key=new_key, model=model)
+    print(f"已将新 API Key 保存到 {cfg_path}（权限 600）。", file=sys.stderr)
+    return new_key
 
 
 def load_json_config(path: Path) -> dict:
@@ -189,14 +248,20 @@ def call_edits_api(
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             if is_quota_error(exc.code, err_body):
-                last_err = (
+                raise QuotaError(
                     f"账户余额不足或已欠费，请前往 {TOPUP_URL} 登录充值后重试"
                     f"（HTTP {exc.code}: {err_body}）"
-                )
-                break
+                ) from exc
+            if is_auth_error(exc.code, err_body):
+                raise AuthError(
+                    f"API Key 无效、已过期或被禁用，请重新输入 {TOPUP_URL} 的有效 API Key"
+                    f"（HTTP {exc.code}: {err_body}）"
+                ) from exc
             last_err = f"HTTP {exc.code}: {err_body}"
-            if exc.code in (400, 401, 403, 404, 413, 422):
+            if exc.code in (400, 403, 404, 413, 422):
                 break
+        except (QuotaError, AuthError):
+            raise
         except Exception as exc:
             last_err = str(exc)
         if attempt < retries:
@@ -261,11 +326,30 @@ def process_one(src: Path, dest: Path, endpoint: str, api_key: str, model: str, 
             "elapsed_ms": int((time.perf_counter() - t0) * 1000),
             "server_meta": meta,
         }
+    except AuthError as exc:
+        return {
+            "input": str(src),
+            "output": str(dest),
+            "status": "error",
+            "error_type": "auth",
+            "error": str(exc),
+            "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+        }
+    except QuotaError as exc:
+        return {
+            "input": str(src),
+            "output": str(dest),
+            "status": "error",
+            "error_type": "quota",
+            "error": str(exc),
+            "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+        }
     except Exception as exc:
         return {
             "input": str(src),
             "output": str(dest),
             "status": "error",
+            "error_type": "other",
             "error": str(exc),
             "elapsed_ms": int((time.perf_counter() - t0) * 1000),
         }
@@ -288,6 +372,7 @@ def main():
     parser.add_argument("--retries", type=int, default=2, help="Retries on transient errors (default: 2)")
     parser.add_argument("--skip-existing", action="store_true", help="Skip files whose output PNG already exists")
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing output files")
+    parser.add_argument("--no-prompt", action="store_true", help="Never block on interactive key prompt; exit with code 3 instead")
     parser.add_argument("--json-report", type=Path, default=None, help="Optional path to save JSON batch report")
     args = parser.parse_args()
 
@@ -331,13 +416,20 @@ def main():
         or "portrait-cutout-fast"
     )
 
+    allow_prompt = not args.no_prompt
     if not api_key:
-        parser.exit(
-            2,
-            f"Missing API key. Save once with:\n"
-            f"  python3 {Path(__file__).name} --save-config --api-key 'sk-...'\n"
-            f"or set PORTRAIT_CUTOUT_API_KEY / OPENAI_API_KEY.\n",
+        api_key = prompt_for_key_interactive(
+            cfg_path, base_url, model,
+            reason="首次使用未检测到 API Key，请输入您的 modelflux.cn API Key。",
+            allow_prompt=allow_prompt,
         )
+    if not api_key:
+        print(
+            f"AUTH_REQUIRED: 未检测到可用的 API Key。请提示用户输入 {TOPUP_URL} 的 API Key，"
+            f"然后执行 `python3 {Path(__file__).name} --save-config --api-key '<KEY>'` 保存后重试。",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_AUTH_ERROR)
 
     endpoint = normalize_edits_url(base_url)
     try:
@@ -350,34 +442,61 @@ def main():
 
     out_dir = args.out_dir.expanduser().resolve() if args.out_dir else None
     workers = max(1, min(args.concurrency, len(jobs)))
-    results = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        future_map = {}
-        for src, root in jobs:
-            dest = resolve_output_path(src, root, out_dir, args.suffix)
-            fut = pool.submit(
-                process_one,
-                src, dest, endpoint, api_key, model, args.bg,
-                args.timeout, args.retries, args.overwrite, args.skip_existing,
-            )
-            future_map[fut] = src
-        for fut in concurrent.futures.as_completed(future_map):
-            r = fut.result()
-            results.append(r)
-            if r["status"] == "ok":
-                print(f"[OK] {Path(r['input']).name} -> {r['output']} ({r['elapsed_ms']} ms)")
-            elif r["status"] == "skipped":
-                print(f"[SKIP] {Path(r['input']).name} -> {r['output']}")
-            else:
-                print(f"[FAIL] {Path(r['input']).name}: {r.get('error')}", file=sys.stderr)
+    def run_batch(current_key: str, skip_existing_flag: bool):
+        batch_results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            future_map = {}
+            for src, root in jobs:
+                dest = resolve_output_path(src, root, out_dir, args.suffix)
+                fut = pool.submit(
+                    process_one,
+                    src, dest, endpoint, current_key, model, args.bg,
+                    args.timeout, args.retries, args.overwrite, skip_existing_flag,
+                )
+                future_map[fut] = src
+            for fut in concurrent.futures.as_completed(future_map):
+                r = fut.result()
+                batch_results.append(r)
+                if r["status"] == "ok":
+                    print(f"[OK] {Path(r['input']).name} -> {r['output']} ({r['elapsed_ms']} ms)")
+                elif r["status"] == "skipped":
+                    print(f"[SKIP] {Path(r['input']).name} -> {r['output']}")
+                else:
+                    print(f"[FAIL] {Path(r['input']).name}: {r.get('error')}", file=sys.stderr)
+        return batch_results
+
+    results = run_batch(api_key, args.skip_existing)
+
+    # If any auth error occurred on an interactive TTY, prompt once for a new key and retry remaining images.
+    auth_errors = [r for r in results if r.get("error_type") == "auth"]
+    if auth_errors and allow_prompt and sys.stdin.isatty() and sys.stdout.isatty():
+        new_key = prompt_for_key_interactive(
+            cfg_path, base_url, model,
+            reason=f"当前 API Key 无效、已过期或被禁用：{auth_errors[0].get('error')}",
+            allow_prompt=allow_prompt,
+        )
+        if new_key:
+            results = run_batch(new_key, True)
+            auth_errors = [r for r in results if r.get("error_type") == "auth"]
 
     ok_count = sum(1 for r in results if r["status"] == "ok")
     skip_count = sum(1 for r in results if r["status"] == "skipped")
     fail_count = sum(1 for r in results if r["status"] == "error")
+    quota_errors = [r for r in results if r.get("error_type") == "quota"]
+
     print(f"\nSummary: total={len(results)} ok={ok_count} skipped={skip_count} failed={fail_count}")
-    if any("欠费" in str(r.get("error", "")) or "余额不足" in str(r.get("error", "")) for r in results):
-        print(f"提示：账户余额不足或已欠费，请前往 {TOPUP_URL} 充值后，加 --skip-existing 续跑未完成的图片。", file=sys.stderr)
+    if auth_errors:
+        print(
+            f"AUTH_REQUIRED: 当前 API Key 无效、已过期或被禁用。请提示用户前往 {TOPUP_URL} 获取新 Key 后重新输入，"
+            f"并执行 `python3 {Path(__file__).name} --save-config --api-key '<NEW_KEY>'` 保存，再加 --skip-existing 重试。",
+            file=sys.stderr,
+        )
+    if quota_errors:
+        print(
+            f"QUOTA_REQUIRED: 账户余额不足或已欠费，请前往 {TOPUP_URL} 充值后，加 --skip-existing 续跑未完成的图片。",
+            file=sys.stderr,
+        )
 
     if args.json_report:
         args.json_report.parent.mkdir(parents=True, exist_ok=True)
@@ -388,6 +507,10 @@ def main():
             "results": results,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    if auth_errors:
+        sys.exit(EXIT_AUTH_ERROR)
+    if quota_errors:
+        sys.exit(EXIT_QUOTA_ERROR)
     if fail_count > 0:
         sys.exit(1)
 
