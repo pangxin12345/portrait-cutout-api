@@ -50,7 +50,7 @@ python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --
 
 | 参数 | 说明 | 默认值 |
 |---|---|---|
-| `--model` | `portrait-cutout-fast`（1024+全分辨率 ViTMatte，约 23 秒，推荐）或 `portrait-cutout-hq`（2048 极致精度，约 78 秒） | `portrait-cutout-fast` |
+| `--model` | `portrait-cutout-lite`（极速普通抠图，1024，约 1–2 秒，人像/商品通用）、`portrait-cutout-fast`（标准发丝精修，1024，约 20 秒，推荐人像）或 `portrait-cutout-hq`（超清发丝精修，2048，适合 3000px 以上大图） | `portrait-cutout-fast` |
 | `--out-dir` | 批量输出根目录；不传则输出到原图同目录 | 原图同目录 |
 | `--suffix` | 输出文件名后缀（`.png` 前） | `_cutout` |
 | `--bg` | 可选纯色底（如 `blue`、`white`、`red`、`#3c78dc`）；留空输出透明背景 | 空（透明底） |
