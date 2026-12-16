@@ -13,7 +13,9 @@ description: 人像发丝级透明底抠图（支持单张与文件夹批量处�
 
 ## 1. 密钥配置与异常重输（必须遵守）
 
-读取优先级：命令行参数 > `PORTRAIT_CUTOUT_API_*` 环境变量 > `~/.portrait-cutout-api.json` > `OPENAI_*` 环境变量 > `~/.codex/{auth.json,config.toml}`。
+读取优先级：命令行参数 > `PORTRAIT_CUTOUT_API_*` 环境变量 > `~/.portrait-cutout-api.json` > Codex 现有配置（`OPENAI_BASE_URL` + 对应 Key，或 `~/.codex/config.toml` 自定义 provider 的 `base_url` + Key）。
+
+- **密钥只和它所属的地址成对使用**：自动复用 Codex 配置时，只接受地址为 `modelflux.cn`（或内网地址）的那一对；官方 OpenAI 的 Key 永远不会被发到 modelflux.cn 或其他地址。
 
 - **本来就在用 `https://modelflux.cn` 跑 Codex 的客户**：自动复用现有配置，无需重复填 Key。
 - **首次没有 Key，或 Key 过期 / 无效 / 被禁用（脚本退出码 `3` 或输出 `AUTH_REQUIRED`）**：
@@ -61,9 +63,11 @@ python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --
 | `--concurrency` | 批量并发数（建议 2–4，避免打满服务端队列） | `2` |
 | `--skip-existing` | 已存在目标文件时跳过，方便断点续跑 | 关闭 |
 | `--overwrite` | 允许覆盖已存在的输出文件 | 关闭 |
-| `--timeout` | 单张超时秒数 | `180` |
+| `--timeout` | 单张超时秒数；超时的图片不会重发 | `300` |
+| `--retries` | 仅在连接都没建立（请求没送达）时重试；超时、HTTP 错误一律不重发，避免重复计算和重复扣费 | `0` |
 
 ## 4. 欠费充值与交付核对
 
 - **余额不足 / 欠费（退出码 `4` 或输出 `QUOTA_REQUIRED`）**：直接提示用户前往 `https://modelflux.cn` 登录充值（或更换有余额的 Key）；充值完成后加 `--skip-existing` 续跑，已抠好的图片不会重复扣费。
+- **不重试**：请求送达服务端后，超时或报错都不会自动重发；失败的图片在 Summary 里列出，排查后加 `--skip-existing` 续跑即可。续跑会自动忽略上次生成的 `*_cutout.png`（以及 `--out-dir` 里的文件），不会把结果图再抠一遍、重复扣费。
 - **结果核对**：命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有其他失败条目，排查网络后加 `--skip-existing` 补齐。
