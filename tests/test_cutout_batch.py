@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import os
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,7 +36,14 @@ class MockHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error":{"code":"insufficient_user_quota","message":"user quota is not enough"}}')
             return
-        if self.headers.get("Authorization") != "Bearer test-key":
+        if self.headers.get("Authorization") == "Bearer flaky-key":
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b'{"error":"busy"}')
+            return
+        if self.headers.get("Authorization") == "Bearer slow-key":
+            time.sleep(3)
+        elif self.headers.get("Authorization") != "Bearer test-key":
             self.send_response(401)
             self.end_headers()
             self.wfile.write(b'{"error":"unauthorized"}')
@@ -205,6 +214,77 @@ class BatchClientTest(unittest.TestCase):
         self.assertEqual(res_exp.returncode, 3, res_exp.stdout + res_exp.stderr)
         self.assertIn("AUTH_REQUIRED", res_exp.stderr)
         self.assertEqual(len(MockHandler.seen_paths), 1)
+
+    def clean_env(self, **extra):
+        env = dict(os.environ)
+        empty_codex = self.root / "empty_codex"
+        empty_codex.mkdir(exist_ok=True)
+        env["CODEX_HOME"] = str(empty_codex)
+        for k in ("PORTRAIT_CUTOUT_API_KEY", "PORTRAIT_CUTOUT_API_BASE", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+            env.pop(k, None)
+        env.update(extra)
+        return env
+
+    def test_rerun_in_place_does_not_reprocess_outputs(self):
+        args = [self.root / "in", "-r", "--base-url", f"http://127.0.0.1:{self.port}/v1", "--api-key", "test-key"]
+        res = self.run_cli(*args)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((self.root / "in" / "a_cutout.png").exists())
+        MockHandler.seen_paths.clear()
+        res2 = self.run_cli(*args, "--skip-existing")
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 0)
+        self.assertFalse((self.root / "in" / "a_cutout_cutout.png").exists())
+        self.assertFalse((self.root / "in" / "sub" / "b_cutout_cutout.png").exists())
+
+    def test_out_dir_inside_input_is_not_reprocessed(self):
+        out_dir = self.root / "in" / "cutouts"
+        args = [self.root / "in", "-r", "--out-dir", out_dir, "--base-url", f"http://127.0.0.1:{self.port}/v1", "--api-key", "test-key", "--suffix", ""]
+        self.assertEqual(self.run_cli(*args).returncode, 0)
+        MockHandler.seen_paths.clear()
+        res2 = self.run_cli(*args, "--skip-existing")
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 0)
+
+    def test_official_openai_key_is_never_sent_to_gateway(self):
+        codex = self.root / "codex_official"
+        codex.mkdir()
+        (codex / "auth.json").write_text('{"OPENAI_API_KEY": "sk-official-auth"}', encoding="utf-8")
+        env = self.clean_env(OPENAI_API_KEY="sk-official-env", CODEX_HOME=str(codex))
+        res = subprocess.run(
+            [sys.executable, str(CLI), "--no-prompt", str(self.root / "in" / "a.jpg"), "--config", str(self.root / "none.json")],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env,
+        )
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        # 必须是“本地没找到可用 Key”，而不是“发出去后被网关拒绝”
+        self.assertIn("未检测到可用的 API Key", res.stderr)
+
+    def test_fallback_key_not_mixed_with_other_base(self):
+        env = self.clean_env(OPENAI_BASE_URL="https://api.openai.com/v1", OPENAI_API_KEY="test-key")
+        res = subprocess.run(
+            [sys.executable, str(CLI), "--no-prompt", str(self.root / "in" / "a.jpg"), "--config", str(self.root / "none.json"),
+             "--base-url", f"http://127.0.0.1:{self.port}/v1"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env,
+        )
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 0)
+
+    def test_server_error_is_not_retried(self):
+        res = self.run_cli(self.root / "in" / "a.jpg", "--base-url", f"http://127.0.0.1:{self.port}/v1",
+                           "--api-key", "flaky-key", "--retries", "2")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 1)
+
+    def test_timeout_is_not_retried(self):
+        res = self.run_cli(self.root / "in" / "a.jpg", "--base-url", f"http://127.0.0.1:{self.port}/v1",
+                           "--api-key", "slow-key", "--retries", "2", "--timeout", "1")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("超时", res.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 1)
+
+    def test_default_is_no_retry(self):
+        res = self.run_cli("--help")
+        self.assertIn("default: 0", res.stdout)
 
 
 if __name__ == "__main__":

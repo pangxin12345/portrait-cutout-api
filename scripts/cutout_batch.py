@@ -5,6 +5,7 @@ import argparse
 import base64
 import concurrent.futures
 import getpass
+import ipaddress
 import json
 import mimetypes
 import os
@@ -108,20 +109,53 @@ def load_json_config(path: Path) -> dict:
         return {}
 
 
-def load_codex_fallback() -> tuple:
-    """Read base_url and api_key from ~/.codex/{config.toml,auth.json} when available."""
-    codex_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    base_url = ""
-    api_key = ""
+def host_of(url: str) -> str:
+    return (urllib.parse.urlparse(url.strip()).hostname or "").lower()
 
+
+def is_private_host(host: str) -> bool:
+    if host in ("localhost",):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+TRUSTED_SITE = host_of(DEFAULT_BASE_URL)  # modelflux.cn
+
+
+def is_trusted_gateway(url: str) -> bool:
+    """Hosts whose credentials this skill may reuse implicitly: modelflux.cn (and subdomains) or private/local hosts."""
+    host = host_of(url)
+    return bool(host) and (host == TRUSTED_SITE or host.endswith("." + TRUSTED_SITE) or is_private_host(host))
+
+
+def load_codex_fallback() -> list:
+    """Return (base_url, api_key) pairs that belong together.
+
+    A key is only ever paired with the base URL it was configured for, so e.g. an official
+    OpenAI key in ~/.codex/auth.json is never sent to a different gateway.
+    """
+    codex_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    pairs = []
+
+    auth_key = ""
     auth_file = codex_dir / "auth.json"
     if auth_file.is_file():
         try:
             auth = json.loads(auth_file.read_text(encoding="utf-8"))
             if isinstance(auth, dict):
-                api_key = str(auth.get("OPENAI_API_KEY") or "").strip()
+                auth_key = str(auth.get("OPENAI_API_KEY") or "").strip()
         except Exception:
             pass
+
+    # Built-in openai provider redirected by OPENAI_BASE_URL: its key is OPENAI_API_KEY or auth.json.
+    env_base = os.environ.get("OPENAI_BASE_URL", "").strip()
+    env_key = os.environ.get("OPENAI_API_KEY", "").strip() or auth_key
+    if env_base and env_key:
+        pairs.append((env_base, env_key))
 
     cfg_file = codex_dir / "config.toml"
     if cfg_file.is_file():
@@ -133,17 +167,30 @@ def load_codex_fallback() -> tuple:
             if provider and isinstance(providers.get(provider), dict):
                 p = providers[provider]
                 base_url = str(p.get("base_url") or "").strip()
-                if not api_key:
-                    bearer = str(p.get("experimental_bearer_token") or "").strip()
-                    if bearer:
-                        api_key = bearer
-                env_key = str(p.get("env_key") or "").strip()
-                if not api_key and env_key:
-                    api_key = os.environ.get(env_key, "").strip()
+                key = str(p.get("experimental_bearer_token") or "").strip()
+                env_name = str(p.get("env_key") or "").strip()
+                if not key and env_name:
+                    key = os.environ.get(env_name, "").strip()
+                if base_url and key:
+                    pairs.append((base_url, key))
         except Exception:
             pass
 
-    return base_url, api_key
+    return [(b, k) for b, k in pairs if is_trusted_gateway(b)]
+
+
+def resolve_credentials(explicit_base: str, explicit_key: str, fallback_pairs: list) -> tuple:
+    """Pick (base_url, api_key) without ever mixing a key with a base URL from another source."""
+    if explicit_key:
+        return explicit_base or DEFAULT_BASE_URL, explicit_key
+    if explicit_base:
+        for b, k in fallback_pairs:
+            if host_of(b) == host_of(explicit_base):
+                return explicit_base, k
+        return explicit_base, ""
+    if fallback_pairs:
+        return fallback_pairs[0]
+    return DEFAULT_BASE_URL, ""
 
 
 def save_user_config(path: Path, base_url: str, api_key: str, model: str):
@@ -163,8 +210,7 @@ def save_user_config(path: Path, base_url: str, api_key: str, model: str):
 
 
 def build_opener(endpoint: str):
-    host = (urllib.parse.urlparse(endpoint).hostname or "").lower()
-    if host in ("localhost", "127.0.0.1", "::1") or host.startswith(("192.168.", "10.", "172.16.")):
+    if is_private_host(host_of(endpoint)):
         return urllib.request.build_opener(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener()
 
@@ -257,19 +303,38 @@ def call_edits_api(
                     f"API Key 无效、已过期或被禁用，请重新输入 {TOPUP_URL} 的有效 API Key"
                     f"（HTTP {exc.code}: {err_body}）"
                 ) from exc
-            last_err = f"HTTP {exc.code}: {err_body}"
-            if exc.code in (400, 403, 404, 413, 422):
-                break
+            # 服务端已收到请求：任何 HTTP 错误都不重发，避免重复计算和重复扣费。
+            raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
         except (QuotaError, AuthError):
             raise
+        except urllib.error.URLError as exc:
+            # 只有连接阶段失败（DNS、拒绝连接等，请求没送达）才允许按 --retries 重试；超时一律不重试。
+            if isinstance(exc.reason, (TimeoutError, OSError)) and "timed out" in str(exc.reason).lower():
+                raise RuntimeError(f"请求超时（{timeout:.0f}s），未重试: {exc.reason}") from exc
+            last_err = f"连接失败: {exc.reason}"
+        except TimeoutError as exc:
+            raise RuntimeError(f"请求超时（{timeout:.0f}s），未重试") from exc
         except Exception as exc:
-            last_err = str(exc)
+            raise RuntimeError(str(exc)) from exc
         if attempt < retries:
             time.sleep(min(2.0 * (attempt + 1), 6.0))
     raise RuntimeError(last_err or "Unknown API error")
 
 
-def collect_inputs(inputs, recursive: bool):
+def is_previous_output(path: Path, suffix: str, out_dir) -> bool:
+    """True for files this tool produced earlier (xxx<suffix>.png or anything under out_dir)."""
+    if suffix and path.suffix.lower() == ".png" and path.stem.endswith(suffix):
+        return True
+    if out_dir is not None:
+        try:
+            path.relative_to(out_dir)
+            return True
+        except ValueError:
+            pass
+    return False
+
+
+def collect_inputs(inputs, recursive: bool, suffix: str = "", out_dir=None):
     jobs = []
     seen = set()
     for raw in inputs:
@@ -285,6 +350,8 @@ def collect_inputs(inputs, recursive: bool):
             for child in sorted(iterator):
                 if child.is_file() and child.suffix.lower() in IMAGE_EXTS:
                     rc = child.resolve()
+                    if is_previous_output(rc, suffix, out_dir):
+                        continue
                     if rc not in seen:
                         seen.add(rc)
                         jobs.append((rc, root))
@@ -368,8 +435,8 @@ def main():
     parser.add_argument("--base-url", default="")
     parser.add_argument("--api-key", default="")
     parser.add_argument("--concurrency", type=int, default=2, help="Parallel API requests (default: 2)")
-    parser.add_argument("--timeout", type=float, default=180.0, help="Per-request timeout in seconds (default: 180)")
-    parser.add_argument("--retries", type=int, default=2, help="Retries on transient errors (default: 2)")
+    parser.add_argument("--timeout", type=float, default=300.0, help="Per-request timeout in seconds (default: 300); timed-out requests are never resent")
+    parser.add_argument("--retries", type=int, default=0, help="Retries only when the connection could not be established (default: 0, never resend a delivered request)")
     parser.add_argument("--skip-existing", action="store_true", help="Skip files whose output PNG already exists")
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing output files")
     parser.add_argument("--no-prompt", action="store_true", help="Never block on interactive key prompt; exit with code 3 instead")
@@ -391,23 +458,10 @@ def main():
         parser.exit(2, "Provide at least one input image or directory (or use --save-config).\n")
 
     user_cfg = load_json_config(cfg_path)
-    codex_base, codex_key = load_codex_fallback()
-
-    base_url = (
-        args.base_url
-        or os.environ.get("PORTRAIT_CUTOUT_API_BASE")
-        or user_cfg.get("base_url")
-        or os.environ.get("OPENAI_BASE_URL")
-        or codex_base
-        or DEFAULT_BASE_URL
-    )
-    api_key = (
-        args.api_key
-        or os.environ.get("PORTRAIT_CUTOUT_API_KEY")
-        or user_cfg.get("api_key")
-        or os.environ.get("OPENAI_API_KEY")
-        or codex_key
-        or ""
+    base_url, api_key = resolve_credentials(
+        explicit_base=(args.base_url or os.environ.get("PORTRAIT_CUTOUT_API_BASE") or user_cfg.get("base_url") or "").strip(),
+        explicit_key=(args.api_key or os.environ.get("PORTRAIT_CUTOUT_API_KEY") or user_cfg.get("api_key") or "").strip(),
+        fallback_pairs=load_codex_fallback(),
     )
     model = (
         args.model
@@ -432,15 +486,14 @@ def main():
         sys.exit(EXIT_AUTH_ERROR)
 
     endpoint = normalize_edits_url(base_url)
+    out_dir = args.out_dir.expanduser().resolve() if args.out_dir else None
     try:
-        jobs = collect_inputs(args.inputs, recursive=args.recursive)
+        jobs = collect_inputs(args.inputs, recursive=args.recursive, suffix=args.suffix, out_dir=out_dir)
     except FileNotFoundError as exc:
         parser.exit(1, f"{exc}\n")
 
     if not jobs:
         parser.exit(1, "No supported image files found in inputs.\n")
-
-    out_dir = args.out_dir.expanduser().resolve() if args.out_dir else None
     workers = max(1, min(args.concurrency, len(jobs)))
 
     def run_batch(current_key: str, skip_existing_flag: bool):
