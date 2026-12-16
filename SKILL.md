@@ -26,17 +26,22 @@ description: 人像发丝级透明底抠图（支持单张与文件夹批量处�
   3. 保存后**自动重试**刚才的抠图任务（批量任务加 `--skip-existing` 续跑）。
 - **交互式终端直接运行**：脚本在检测到缺 Key 或 Key 失效时，也会自动弹出隐藏输入的提示框让用户输入新 Key 并继续执行。
 
-## 2. 单张与批量抠图
+## 2. 输出位置与单张/批量抠图
+
+- **输出目录规则（默认就地输出）**：
+  - 用户从本地目录拖入或指定路径的照片：**默认不传 `--out-dir`**，抠好的 `<原文件名>_cutout.png` 直接生成在**原照片所在的同一个目录**下，方便用户原地查看。
+  - 只有用户明确要求集中导出到某个目录时，才传 `--out-dir`。
+  - 若照片是用户在聊天框直接粘贴/截图进来的（路径位于系统临时目录如 `/var/folders/...` 或 `/tmp/...`），改用 `--out-dir .` 输出到当前工作目录并给出可点击路径。
 
 ```bash
-# 单张抠图（输出同目录 photo_cutout.png）
-python3 "$SCRIPT" --no-prompt photo.jpg
+# 单张或多张照片（直接输出到各自原图所在目录，生成 xxx_cutout.png）
+python3 "$SCRIPT" --no-prompt /path/to/photo1.jpg /path/to/photo2.jpg
 
-# 批量处理整个文件夹（支持并发与跳过已生成文件）
-python3 "$SCRIPT" --no-prompt ./photos --out-dir ./cutouts --concurrency 2 --skip-existing
+# 整个文件夹批量抠图（默认就地输出到原文件夹，跳过已生成文件）
+python3 "$SCRIPT" --no-prompt ./photos --concurrency 2 --skip-existing
 
-# 递归处理子目录并保留目录结构 + 导出执行报告
-python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --json-report ./cutouts/report.json
+# 仅当用户指定单独输出目录时再加 --out-dir（-r 递归保留子目录结构）
+python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --skip-existing --json-report ./cutouts/report.json
 ```
 
 ## 3. 常用参数
