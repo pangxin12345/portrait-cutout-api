@@ -46,11 +46,15 @@ python3 "$SCRIPT" --no-prompt ./photos --concurrency 2 --skip-existing
 python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --skip-existing --json-report ./cutouts/report.json
 ```
 
-## 3. 常用参数
+## 3. 模型选档策略与常用参数
+
+- **默认使用 `portrait-cutout-fast`**：所有常规人像抠图请求一律先用默认的 `portrait-cutout-fast`（兼顾速度与发丝精修）。
+- **用户不满意再调高**：若用户反馈默认效果不够细、需要更极致边缘或遇到超清大图，改用 `--model portrait-cutout-hq --overwrite`（或 `--suffix _hq`）重抠。
+- **用户只要极速普通抠图**：若用户明确要求极速、低价或商品/大批量快抠，改用 `--model portrait-cutout-lite`。
 
 | 参数 | 说明 | 默认值 |
 |---|---|---|
-| `--model` | `portrait-cutout-lite`（极速普通抠图，1024，极速出图，人像/商品通用）、`portrait-cutout-fast`（标准发丝精修，1024，推荐人像）或 `portrait-cutout-hq`（超清发丝精修，2048，适合 3000px 以上大图） | `portrait-cutout-fast` |
+| `--model` | `portrait-cutout-fast`（默认，1024 标准发丝精修）、`portrait-cutout-hq`（2048 超清发丝精修，默认不满意时调高使用）或 `portrait-cutout-lite`（1024 极速普通抠图，人像/商品通用） | `portrait-cutout-fast` |
 | `--out-dir` | 批量输出根目录；不传则输出到原图同目录 | 原图同目录 |
 | `--suffix` | 输出文件名后缀（`.png` 前） | `_cutout` |
 | `--bg` | 可选纯色底（如 `blue`、`white`、`red`、`#3c78dc`）；留空输出透明背景 | 空（透明底） |
