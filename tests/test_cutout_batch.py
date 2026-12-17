@@ -41,6 +41,12 @@ class MockHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error":"busy"}')
             return
+        if self.headers.get("Authorization") == "Bearer truncated-key":
+            self.send_response(400)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"truncated reply")
+            return
         if self.headers.get("Authorization") == "Bearer slow-key":
             time.sleep(3)
         elif self.headers.get("Authorization") != "Bearer test-key":
@@ -274,6 +280,31 @@ class BatchClientTest(unittest.TestCase):
                            "--api-key", "flaky-key", "--retries", "2")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertEqual(len(MockHandler.seen_paths), 1)
+
+    def test_invalid_key_is_rejected_before_upload(self):
+        config = self.root / "invalid.json"
+        endpoint = f"http://127.0.0.1:{self.port}/v1"
+        source = self.root / "in" / "a.jpg"
+        for key in ("test-key\x01", "test-\x7fkey", "test-key\n", "test-key\t", "test key", "test-\u200bkey"):
+            with self.subTest(key=key):
+                MockHandler.seen_paths.clear()
+                config.write_text(json.dumps({"base_url": endpoint, "api_key": key}), encoding="utf-8")
+                res = self.run_cli(source, "--config", config, "--no-prompt", "--retries", "2")
+                self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+                self.assertIn("AUTH_REQUIRED", res.stderr)
+                self.assertIn("格式", res.stderr)
+                self.assertEqual(MockHandler.seen_paths, [])
+                self.assertFalse(source.with_name("a_cutout.png").exists())
+
+    def test_truncated_http_error_keeps_status_without_retry(self):
+        source = self.root / "in" / "a.jpg"
+        res = self.run_cli(source, "--base-url", f"http://127.0.0.1:{self.port}/v1",
+                           "--api-key", "truncated-key", "--retries", "2", "--no-prompt")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("HTTP 400", res.stderr)
+        self.assertIn("15 bytes", res.stderr)
+        self.assertEqual(len(MockHandler.seen_paths), 1)
+        self.assertFalse(source.with_name("a_cutout.png").exists())
 
     def test_timeout_is_not_retried(self):
         res = self.run_cli(self.root / "in" / "a.jpg", "--base-url", f"http://127.0.0.1:{self.port}/v1",

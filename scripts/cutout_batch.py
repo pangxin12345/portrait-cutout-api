@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http.client import IncompleteRead
 from pathlib import Path
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
@@ -24,6 +25,7 @@ DEFAULT_BASE_URL = "https://modelflux.cn/v1"
 TOPUP_URL = "https://modelflux.cn"
 EXIT_AUTH_ERROR = 3
 EXIT_QUOTA_ERROR = 4
+INVALID_KEY_MESSAGE = "API Key 格式无效，请复制不含空白或控制字符的完整 Key。"
 
 QUOTA_ERR_KEYWORDS = (
     "insufficient_user_quota",
@@ -82,6 +84,10 @@ def is_auth_error(http_code: int, body: str) -> bool:
     return False
 
 
+def api_key_is_valid(value: str) -> bool:
+    return isinstance(value, str) and bool(value) and all("!" <= char <= "~" for char in value)
+
+
 def prompt_for_key_interactive(cfg_path: Path, base_url: str, model: str, reason: str, allow_prompt: bool = True) -> str:
     """Prompt for a new API key on interactive TTY, save to cfg_path, and return it."""
     if not allow_prompt or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -89,10 +95,13 @@ def prompt_for_key_interactive(cfg_path: Path, base_url: str, model: str, reason
     print(f"\n{reason}", file=sys.stderr)
     print(f"可前往 {TOPUP_URL} 获取或新建 API Key（输入内容隐藏，直接回车取消）：", file=sys.stderr)
     try:
-        new_key = getpass.getpass("请输入 modelflux.cn API Key (sk-...): ").strip()
+        new_key = getpass.getpass("请输入 modelflux.cn API Key (sk-...): ")
     except (EOFError, KeyboardInterrupt):
         return ""
     if not new_key:
+        return ""
+    if not api_key_is_valid(new_key):
+        print(f"AUTH_REQUIRED: {INVALID_KEY_MESSAGE}", file=sys.stderr)
         return ""
     save_user_config(cfg_path, base_url=base_url, api_key=new_key, model=model)
     print(f"已将新 API Key 保存到 {cfg_path}（权限 600）。", file=sys.stderr)
@@ -147,13 +156,13 @@ def load_codex_fallback() -> list:
         try:
             auth = json.loads(auth_file.read_text(encoding="utf-8"))
             if isinstance(auth, dict):
-                auth_key = str(auth.get("OPENAI_API_KEY") or "").strip()
+                auth_key = str(auth.get("OPENAI_API_KEY") or "")
         except Exception:
             pass
 
     # Built-in openai provider redirected by OPENAI_BASE_URL: its key is OPENAI_API_KEY or auth.json.
     env_base = os.environ.get("OPENAI_BASE_URL", "").strip()
-    env_key = os.environ.get("OPENAI_API_KEY", "").strip() or auth_key
+    env_key = os.environ.get("OPENAI_API_KEY", "") or auth_key
     if env_base and env_key:
         pairs.append((env_base, env_key))
 
@@ -167,10 +176,10 @@ def load_codex_fallback() -> list:
             if provider and isinstance(providers.get(provider), dict):
                 p = providers[provider]
                 base_url = str(p.get("base_url") or "").strip()
-                key = str(p.get("experimental_bearer_token") or "").strip()
+                key = str(p.get("experimental_bearer_token") or "")
                 env_name = str(p.get("env_key") or "").strip()
                 if not key and env_name:
-                    key = os.environ.get(env_name, "").strip()
+                    key = os.environ.get(env_name, "")
                 if base_url and key:
                     pairs.append((base_url, key))
         except Exception:
@@ -254,6 +263,8 @@ def call_edits_api(
     timeout: float,
     retries: int,
 ):
+    if not api_key_is_valid(api_key):
+        raise AuthError(INVALID_KEY_MESSAGE)
     raw = image_path.read_bytes()
     ctype = mimetypes.guess_type(image_path.name)[0] or "application/octet-stream"
     fields = {"model": model, "response_format": "b64_json"}
@@ -292,19 +303,26 @@ def call_edits_api(
                 raise RuntimeError("Returned image is not a valid PNG")
             return png_bytes, payload.get("meta") or {}
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            try:
+                with exc:
+                    err_body = exc.read().decode("utf-8", errors="replace")
+            except IncompleteRead as read_error:
+                raise RuntimeError(
+                    f"HTTP {exc.code}: 错误响应截断（{len(read_error.partial)} bytes read），未重试"
+                ) from read_error
+            detail = err_body.replace(api_key, "[redacted]")[:300]
             if is_quota_error(exc.code, err_body):
                 raise QuotaError(
                     f"账户余额不足或已欠费，请前往 {TOPUP_URL} 登录充值后重试"
-                    f"（HTTP {exc.code}: {err_body}）"
+                    f"（HTTP {exc.code}: {detail}）"
                 ) from exc
             if is_auth_error(exc.code, err_body):
                 raise AuthError(
                     f"API Key 无效、已过期或被禁用，请重新输入 {TOPUP_URL} 的有效 API Key"
-                    f"（HTTP {exc.code}: {err_body}）"
+                    f"（HTTP {exc.code}: {detail}）"
                 ) from exc
             # 服务端已收到请求：任何 HTTP 错误都不重发，避免重复计算和重复扣费。
-            raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
+            raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
         except (QuotaError, AuthError):
             raise
         except urllib.error.URLError as exc:
@@ -445,6 +463,8 @@ def main():
 
     cfg_path = args.config.expanduser()
     if args.save_config:
+        if args.api_key and not api_key_is_valid(args.api_key):
+            parser.exit(EXIT_AUTH_ERROR, f"AUTH_REQUIRED: {INVALID_KEY_MESSAGE}\n")
         save_user_config(
             cfg_path,
             base_url=args.base_url or DEFAULT_BASE_URL,
@@ -460,7 +480,7 @@ def main():
     user_cfg = load_json_config(cfg_path)
     base_url, api_key = resolve_credentials(
         explicit_base=(args.base_url or os.environ.get("PORTRAIT_CUTOUT_API_BASE") or user_cfg.get("base_url") or "").strip(),
-        explicit_key=(args.api_key or os.environ.get("PORTRAIT_CUTOUT_API_KEY") or user_cfg.get("api_key") or "").strip(),
+        explicit_key=(args.api_key or os.environ.get("PORTRAIT_CUTOUT_API_KEY") or user_cfg.get("api_key") or ""),
         fallback_pairs=load_codex_fallback(),
     )
     model = (
@@ -471,15 +491,18 @@ def main():
     )
 
     allow_prompt = not args.no_prompt
-    if not api_key:
+    if not api_key_is_valid(api_key):
+        reason = (
+            INVALID_KEY_MESSAGE if api_key else "未检测到可用的 API Key。"
+        )
         api_key = prompt_for_key_interactive(
             cfg_path, base_url, model,
-            reason="首次使用未检测到 API Key，请输入您的 modelflux.cn API Key。",
+            reason=reason,
             allow_prompt=allow_prompt,
         )
     if not api_key:
         print(
-            f"AUTH_REQUIRED: 未检测到可用的 API Key。请提示用户输入 {TOPUP_URL} 的 API Key，"
+            f"AUTH_REQUIRED: {reason} 请提示用户输入 {TOPUP_URL} 的 API Key，"
             f"然后执行 `python3 {Path(__file__).name} --save-config --api-key '<KEY>'` 保存后重试。",
             file=sys.stderr,
         )

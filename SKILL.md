@@ -18,7 +18,7 @@ description: 人像发丝级透明底抠图（支持单张与文件夹批量处�
 - **密钥只和它所属的地址成对使用**：自动复用 Codex 配置时，只接受地址为 `modelflux.cn`（或内网地址）的那一对；官方 OpenAI 的 Key 永远不会被发到 modelflux.cn 或其他地址。
 
 - **本来就在用 `https://modelflux.cn` 跑 Codex 的客户**：自动复用现有配置，无需重复填 Key。
-- **首次没有 Key，或 Key 过期 / 无效 / 被禁用（脚本退出码 `3` 或输出 `AUTH_REQUIRED`）**：
+- **首次没有 Key，或 Key 格式无效 / 过期 / 被禁用（脚本退出码 `3` 或输出 `AUTH_REQUIRED`）**：
   1. **不要直接报错结束**，立刻弹出/提示用户输入（或重新输入）`https://modelflux.cn` 的 API Key（附上网址 `https://modelflux.cn` 方便新建或复制令牌）。
   2. 收到用户提供的 Key 后，先保存到用户目录 `~/.portrait-cutout-api.json`（权限 `600`，绝不写入 Skill 或项目目录，也不在回复中回显明文 Key）：
      ```bash
@@ -28,6 +28,7 @@ description: 人像发丝级透明底抠图（支持单张与文件夹批量处�
        --model portrait-cutout-fast
      ```
   3. 保存后**自动重试**刚才的抠图任务（批量任务加 `--skip-existing` 续跑）。
+- **Key 格式**：Key 只能包含可见 ASCII 字符。空格、换行、控制字符或零宽字符会在读取图片及发起上传前触发 AUTH_REQUIRED。请在 ModelFlux 控制台重新复制完整 Key。
 - **交互式终端直接运行**：脚本在检测到缺 Key 或 Key 失效时，也会自动弹出隐藏输入的提示框让用户输入新 Key 并继续执行。
 
 ## 2. 输出位置与单张/批量抠图
@@ -69,5 +70,5 @@ python3 "$SCRIPT" --no-prompt ./photos -r --out-dir ./cutouts --concurrency 2 --
 ## 4. 欠费充值与交付核对
 
 - **余额不足 / 欠费（退出码 `4` 或输出 `QUOTA_REQUIRED`）**：直接提示用户前往 `https://modelflux.cn` 登录充值（或更换有余额的 Key）；充值完成后加 `--skip-existing` 续跑，已抠好的图片不会重复扣费。
-- **不重试**：请求送达服务端后，超时或报错都不会自动重发；失败的图片在 Summary 里列出，排查后加 `--skip-existing` 续跑即可。续跑会自动忽略上次生成的 `*_cutout.png`（以及 `--out-dir` 里的文件），不会把结果图再抠一遍、重复扣费。
+- **不重试**：请求送达服务端后，超时或报错都不会自动重发；若 HTTP 错误响应截断，脚本会报告 HTTP 状态码和已读取的字节数。失败的图片在 Summary 里列出，排查后加 `--skip-existing` 续跑即可。续跑会自动忽略上次生成的 `*_cutout.png`（以及 `--out-dir` 里的文件），不会把结果图再抠一遍、重复扣费。
 - **结果核对**：命令结束会打印 `Summary: total=... ok=... skipped=... failed=...`。核对失败数为 0、输出 `.png` 文件存在且非空；如有其他失败条目，排查网络后加 `--skip-existing` 补齐。
