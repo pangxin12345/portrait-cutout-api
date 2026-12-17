@@ -88,20 +88,39 @@ def api_key_is_valid(value: str) -> bool:
     return isinstance(value, str) and bool(value) and all("!" <= char <= "~" for char in value)
 
 
+def describe_invalid_key(value: str) -> str:
+    if not isinstance(value, str) or not value:
+        return "未检测到可用的 API Key。"
+    reasons = []
+    if "\x16" in value:
+        reasons.append("检测到控制字符 \\x16（Windows 终端隐藏输入下按 Ctrl+V 会录入该字符，请改用鼠标右键粘贴或 --save-config）")
+    elif any((ord(c) < 0x20 or ord(c) == 0x7F) and c not in (" ", "\t", "\r", "\n") for c in value):
+        reasons.append("包含不可见控制字符")
+    if any(c in (" ", "\t", "\r", "\n") for c in value):
+        reasons.append("包含空格、制表符或换行")
+    if any(ord(c) > 0x7F for c in value):
+        reasons.append("包含非 ASCII 字符（如中文、全角符号或零宽字符）")
+    if not reasons:
+        return INVALID_KEY_MESSAGE
+    return f"API Key 格式无效（{'；'.join(reasons)}）。请重新复制不含空白或控制字符的完整 Key。"
+
+
 def prompt_for_key_interactive(cfg_path: Path, base_url: str, model: str, reason: str, allow_prompt: bool = True) -> str:
     """Prompt for a new API key on interactive TTY, save to cfg_path, and return it."""
     if not allow_prompt or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return ""
     print(f"\n{reason}", file=sys.stderr)
     print(f"可前往 {TOPUP_URL} 获取或新建 API Key（输入内容隐藏，直接回车取消）：", file=sys.stderr)
+    if os.name == "nt":
+        print("提示：Windows 终端隐藏输入下请勿按 Ctrl+V（会变成控制字符 \\x16），请用鼠标右键粘贴，或回车取消后用 --save-config 保存。", file=sys.stderr)
     try:
-        new_key = getpass.getpass("请输入 modelflux.cn API Key (sk-...): ")
+        new_key = getpass.getpass("请输入 modelflux.cn API Key (sk-...): ").strip()
     except (EOFError, KeyboardInterrupt):
         return ""
     if not new_key:
         return ""
     if not api_key_is_valid(new_key):
-        print(f"AUTH_REQUIRED: {INVALID_KEY_MESSAGE}", file=sys.stderr)
+        print(f"AUTH_REQUIRED: {describe_invalid_key(new_key)}", file=sys.stderr)
         return ""
     save_user_config(cfg_path, base_url=base_url, api_key=new_key, model=model)
     print(f"已将新 API Key 保存到 {cfg_path}（权限 600）。", file=sys.stderr)
@@ -112,7 +131,7 @@ def load_json_config(path: Path) -> dict:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -154,7 +173,7 @@ def load_codex_fallback() -> list:
     auth_file = codex_dir / "auth.json"
     if auth_file.is_file():
         try:
-            auth = json.loads(auth_file.read_text(encoding="utf-8"))
+            auth = json.loads(auth_file.read_text(encoding="utf-8-sig"))
             if isinstance(auth, dict):
                 auth_key = str(auth.get("OPENAI_API_KEY") or "")
         except Exception:
@@ -170,7 +189,7 @@ def load_codex_fallback() -> list:
     if cfg_file.is_file():
         try:
             import tomllib
-            cfg = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+            cfg = tomllib.loads(cfg_file.read_text(encoding="utf-8-sig"))
             provider = cfg.get("model_provider")
             providers = cfg.get("model_providers") or {}
             if provider and isinstance(providers.get(provider), dict):
@@ -180,6 +199,8 @@ def load_codex_fallback() -> list:
                 env_name = str(p.get("env_key") or "").strip()
                 if not key and env_name:
                     key = os.environ.get(env_name, "")
+                if not key and not env_name and auth_key and p.get("requires_openai_auth") is True:
+                    key = auth_key
                 if base_url and key:
                     pairs.append((base_url, key))
         except Exception:
@@ -205,11 +226,13 @@ def resolve_credentials(explicit_base: str, explicit_key: str, fallback_pairs: l
 def save_user_config(path: Path, base_url: str, api_key: str, model: str):
     existing = load_json_config(path)
     if base_url:
-        existing["base_url"] = base_url
+        existing["base_url"] = base_url.strip()
     if api_key:
+        if not api_key_is_valid(api_key):
+            raise AuthError(describe_invalid_key(api_key))
         existing["api_key"] = api_key
     if model:
-        existing["model"] = model
+        existing["model"] = model.strip()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
@@ -264,7 +287,7 @@ def call_edits_api(
     retries: int,
 ):
     if not api_key_is_valid(api_key):
-        raise AuthError(INVALID_KEY_MESSAGE)
+        raise AuthError(describe_invalid_key(api_key))
     raw = image_path.read_bytes()
     ctype = mimetypes.guess_type(image_path.name)[0] or "application/octet-stream"
     fields = {"model": model, "response_format": "b64_json"}
@@ -463,12 +486,13 @@ def main():
 
     cfg_path = args.config.expanduser()
     if args.save_config:
-        if args.api_key and not api_key_is_valid(args.api_key):
-            parser.exit(EXIT_AUTH_ERROR, f"AUTH_REQUIRED: {INVALID_KEY_MESSAGE}\n")
+        cleaned_key = args.api_key.strip() if args.api_key else ""
+        if args.api_key and not api_key_is_valid(cleaned_key):
+            parser.exit(EXIT_AUTH_ERROR, f"AUTH_REQUIRED: {describe_invalid_key(cleaned_key)}\n")
         save_user_config(
             cfg_path,
             base_url=args.base_url or DEFAULT_BASE_URL,
-            api_key=args.api_key,
+            api_key=cleaned_key,
             model=args.model or "portrait-cutout-fast",
         )
         print(f"Saved config to {cfg_path}")
@@ -493,20 +517,20 @@ def main():
     allow_prompt = not args.no_prompt
     if not api_key_is_valid(api_key):
         reason = (
-            INVALID_KEY_MESSAGE if api_key else "未检测到可用的 API Key。"
+            describe_invalid_key(api_key) if api_key else "未检测到可用的 API Key。"
         )
         api_key = prompt_for_key_interactive(
             cfg_path, base_url, model,
             reason=reason,
             allow_prompt=allow_prompt,
         )
-    if not api_key:
-        print(
-            f"AUTH_REQUIRED: {reason} 请提示用户输入 {TOPUP_URL} 的 API Key，"
-            f"然后执行 `python3 {Path(__file__).name} --save-config --api-key '<KEY>'` 保存后重试。",
-            file=sys.stderr,
-        )
-        sys.exit(EXIT_AUTH_ERROR)
+        if not api_key:
+            print(
+                f"AUTH_REQUIRED: {reason} 请提示用户输入 {TOPUP_URL} 的 API Key，"
+                f"然后执行 `python3 {Path(__file__).name} --save-config --api-key '<KEY>'` 保存后重试。",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_AUTH_ERROR)
 
     endpoint = normalize_edits_url(base_url)
     out_dir = args.out_dir.expanduser().resolve() if args.out_dir else None

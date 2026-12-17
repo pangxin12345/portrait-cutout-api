@@ -317,6 +317,58 @@ class BatchClientTest(unittest.TestCase):
         res = self.run_cli("--help")
         self.assertIn("default: 0", res.stdout)
 
+    def test_save_config_strips_outer_whitespace_and_rejects_ctrl_v(self):
+        cfg = self.root / "clean.json"
+        r_ok = self.run_cli(
+            "--save-config",
+            "--config", cfg,
+            "--base-url", f"http://127.0.0.1:{self.port}/v1",
+            "--api-key", "  test-key \r\n",
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        raw = cfg.read_text(encoding="utf-8")
+        self.assertNotIn("\\u", raw)
+        self.assertEqual(json.loads(raw)["api_key"], "test-key")
+
+        bad_cfg = self.root / "bad.json"
+        r_bad = self.run_cli(
+            "--save-config",
+            "--config", bad_cfg,
+            "--api-key", "test-key\x16",
+        )
+        self.assertEqual(r_bad.returncode, 3, r_bad.stdout + r_bad.stderr)
+        self.assertIn("AUTH_REQUIRED", r_bad.stderr)
+        self.assertIn("Ctrl+V", r_bad.stderr)
+        self.assertNotIn("test-key", r_bad.stderr)
+        self.assertFalse(bad_cfg.exists())
+
+    def test_load_config_with_utf8_bom(self):
+        cfg = self.root / "bom.json"
+        cfg.write_bytes(
+            b"\xef\xbb\xbf"
+            + json.dumps({"base_url": f"http://127.0.0.1:{self.port}/v1", "api_key": "test-key"}).encode("utf-8")
+        )
+        res = self.run_cli(self.root / "in" / "a.jpg", "--config", cfg, "--no-prompt")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_codex_config_toml_requires_openai_auth_uses_auth_json(self):
+        codex_dir = self.root / "codex_auth_pair"
+        codex_dir.mkdir()
+        (codex_dir / "auth.json").write_text('{"OPENAI_API_KEY": "test-key"}', encoding="utf-8")
+        (codex_dir / "config.toml").write_text(
+            'model_provider = "modelflux"\n'
+            '[model_providers.modelflux]\n'
+            f'base_url = "http://127.0.0.1:{self.port}/v1"\n'
+            'requires_openai_auth = true\n',
+            encoding="utf-8",
+        )
+        env = self.clean_env(CODEX_HOME=str(codex_dir))
+        res = subprocess.run(
+            [sys.executable, str(CLI), "--no-prompt", str(self.root / "in" / "a.jpg"), "--config", str(self.root / "none.json")],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, env=env,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
