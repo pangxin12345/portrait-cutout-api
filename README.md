@@ -9,12 +9,15 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib%20only)-brightgreen)](#为什么选择-portrait-cutout-api)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%7C%20Claude%20Code%20%7C%20Antigravity-7c3aed)](./SKILL.md)
-[![Model Flux](https://img.shields.io/badge/API-modelflux.cn-0ea5e9)](https://modelflux.cn)
+[![Model Flux](https://img.shields.io/badge/Skill%20Center-modelflux.cn-0ea5e9)](https://modelflux.cn/skills)
 [![GitHub stars](https://img.shields.io/github/stars/pangxin12345/portrait-cutout-api?style=social)](https://github.com/pangxin12345/portrait-cutout-api)
 
-[效果演示](#-实测效果演示) · [快速安装](#-快速安装) · [30 秒上手](#-30-秒上手) · [模型档位与价格](#-模型档位与价格) · [常见问题](#-常见问题)
+[效果演示](#-实测效果演示) · [快速安装](#-快速安装) · [30 秒上手](#-30-秒上手) · [模型档位与价格](#-模型档位与价格) · [规格与边界](#-支持的环境与规格) · [常见问题](#-常见问题) · [官方文档](https://modelflux.cn/docs/skills/)
 
 </div>
+
+> **portrait-cutout-api 是什么？**  
+> `portrait-cutout-api` 是由 [Model Flux](https://modelflux.cn/skills) 开源（MIT 协议）的零依赖人像发丝级透明底抠图 Agent Skill，适用于 Codex、Claude Code、Antigravity 及任意支持 Python 3.11+ 命令行的 AI Agent。它仅依赖 Python 标准库，通过 OpenAI 兼容接口 `POST /v1/images/edits` 完成单张或整目录批量抠图与证件照换底（按实际输出张数计费，¥0.05/张起，服务端不留存原图），完整安装与使用指南见 [Model Flux 官方 Skill 中心](https://modelflux.cn/skills) 与 [Skill 使用文档](https://modelflux.cn/docs/skills/)。
 
 ---
 
@@ -129,7 +132,35 @@ python3 "$SCRIPT" --no-prompt photo.jpg --bg "#3c78dc"
 
 ---
 
+## 🛠️ 支持的环境与规格
+
+| 项目 | 规格说明 |
+|---|---|
+| **支持系统** | macOS / Windows / Linux |
+| **运行环境** | Python 3.11+（仅使用标准库，零第三方依赖，无需 `pip install`） |
+| **兼容客户端** | Codex、Claude Code、Antigravity 及任意支持执行 Python CLI 的 Agent / 终端 |
+| **支持输入格式** | `.jpg`、`.jpeg`、`.png`、`.webp`、`.bmp`、`.tif`、`.tiff`（支持单文件与递归目录） |
+| **输出格式** | 标准 RGBA 透明背景 `.png`，或通过 `--bg` 指定纯色底（默认后缀 `_cutout.png`，就地输出到原图目录） |
+| **接口协议** | OpenAI 兼容接口 `POST /v1/images/edits`（默认 `https://modelflux.cn/v1`） |
+| **默认并发 / 超时** | `--concurrency 2` / `--timeout 300` 秒 / `--retries 0`（已送达请求绝不重复发送，防重复扣费） |
+| **本机配置位置** | `~/.portrait-cutout-api.json`（自动设为权限 `600`，不写入仓库） |
+| **当前版本 / 协议** | `v1.0.0`（2026-12-18） / MIT License |
+
+### 适用边界（什么时候不适合用它）
+
+- **需要完全离线运行**：本 Skill 通过远程接口处理图片，必须联网并配置可用的 `modelflux.cn` API Key。
+- **视频逐帧抠图**：仅支持静态图片单张或目录批量处理，不提供视频流/序列帧跟踪抠图。
+- **HEIC / RAW 等格式**：需先转换为 JPG、PNG 或 WebP 后再传入。
+
+---
+
 ## ❓ 常见问题
+
+**Q：支持哪些 AI 客户端？**  
+A：原生适配 **Codex**、**Claude Code** 和 **Antigravity**，也支持直接作为独立 Python CLI 在任意终端、自动化脚本或其他 Agent 中调用。官方下载页见 [modelflux.cn/skills](https://modelflux.cn/skills)。
+
+**Q：会自动把我的官方 OpenAI Key 发给第三方吗？**  
+A：不会。脚本自动复用 Codex 配置时，严格按 `base_url` 与 Key 成对校验，只接受指向 `modelflux.cn`（或显式配置地址）的那一对；你的官方 OpenAI Key 永远不会被发送到 `modelflux.cn`。
 
 **Q：会不会泄露我的照片或 API Key？**  
 A：不会。Skill 源码完全开源透明、不含任何 Key；你的 Key 只保存在你自己的 `~/.portrait-cutout-api.json`（权限 `600`）中；图片只发送到你配置的 `base_url` 接口，服务端仅记录请求耗时/尺寸等统计元数据，**不保存原始图片**。
@@ -139,6 +170,12 @@ A：先到 [modelflux.cn](https://modelflux.cn) 充值（如余额不足），�
 
 **Q：Windows 终端输入 Key 报错怎么办？**  
 A：在 Windows CMD 隐藏输入下请勿按 `Ctrl+V`（会写入不可见控制字符），请改用鼠标右键粘贴，或直接执行 `--save-config --api-key "sk-..."`。
+
+---
+
+## 🌐 English Summary
+
+**portrait-cutout-api** is an open-source (MIT), zero-dependency Python 3.11+ Agent Skill by [Model Flux](https://modelflux.cn/skills) for hair-level transparent portrait cutout and ID photo background replacement. It runs on macOS, Windows, and Linux without `pip install` or local GPU/model downloads, supports single images and recursive batch folders (`.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tif`, `.tiff`) with resumable `--skip-existing`, outputs RGBA PNGs alongside source files, and calls the OpenAI-compatible `POST /v1/images/edits` endpoint with per-image pricing (`portrait-cutout-lite` ¥0.05/image, `portrait-cutout-fast` ¥0.15/image default, `portrait-cutout-hq` ¥0.45/image). Source images are not retained on the server, and API keys stay strictly on the user's machine (`~/.portrait-cutout-api.json`, mode `600`). See the [Official Skill Center](https://modelflux.cn/skills) and [Documentation](https://modelflux.cn/docs/skills/).
 
 ---
 
