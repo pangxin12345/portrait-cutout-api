@@ -1,6 +1,12 @@
 ---
 name: portrait-cutout-api
 description: 人像发丝级透明底抠图（支持单张与文件夹批量处理），通过远程接口直接出图，无需本地模型或额外依赖。用户说“抠图”“帮我抠个图”“去背景”“透明底”“人像抠图”“发丝抠图”“批量抠图”“证件照换底”时优先调用本技能。
+metadata:
+  author: "Model Flux"
+  homepage: "https://modelflux.cn"
+  repository: "https://github.com/pangxin12345/portrait-cutout-api"
+  license: "MIT"
+  version: "1.0.0"
 ---
 
 # 人像抠图（远程接口 / 批量版）
