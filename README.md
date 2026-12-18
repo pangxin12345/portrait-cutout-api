@@ -8,11 +8,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib%20only)-brightgreen)](#为什么选择-portrait-cutout-api)
-[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%7C%20Claude%20Code%20%7C%20Antigravity-7c3aed)](https://skills.sh/pangxin12345/portrait-cutout-api/portrait-cutout-api)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%7C%20Claude%20Code%20%7C%20Antigravity-7c3aed)](./SKILL.md)
 [![Model Flux](https://img.shields.io/badge/API-modelflux.cn-0ea5e9)](https://modelflux.cn)
 [![GitHub stars](https://img.shields.io/github/stars/pangxin12345/portrait-cutout-api?style=social)](https://github.com/pangxin12345/portrait-cutout-api)
 
-[效果演示](#-实测效果演示) · [一键安装](#-一键安装) · [30 秒上手](#-30-秒上手) · [模型档位与价格](#-模型档位与价格) · [常见问题](#-常见问题)
+[效果演示](#-实测效果演示) · [快速安装](#-快速安装) · [30 秒上手](#-30-秒上手) · [模型档位与价格](#-模型档位与价格) · [常见问题](#-常见问题)
 
 </div>
 
@@ -55,23 +55,17 @@
 
 ---
 
-## 📦 一键安装
+## 📦 快速安装
 
-### 方式一：通过 `skills.sh` CLI 一键安装（推荐）
-
-```bash
-# 安装到 Codex
-npx -y skills add pangxin12345/portrait-cutout-api --skill portrait-cutout-api --agent codex
-
-# 或安装到 Claude Code / 其他支持的 Agent
-npx -y skills add pangxin12345/portrait-cutout-api --skill portrait-cutout-api
-```
-
-### 方式二：手动克隆到 Codex / Agent 技能目录
+### 方式一：直接克隆到技能目录（推荐）
 
 ```bash
 git clone https://github.com/pangxin12345/portrait-cutout-api.git ~/.codex/skills/portrait-cutout-api
 ```
+
+### 方式二：下载 Release 压缩包
+
+前往 [GitHub Releases](https://github.com/pangxin12345/portrait-cutout-api/releases) 下载最新版本压缩包，解压到 `~/.codex/skills/portrait-cutout-api`（或对应 Agent 的技能目录）。
 
 > 仅需 `SKILL.md` 和 `scripts/cutout_batch.py` 两个文件即可运行，可安全打包分发给团队成员，不含任何密钥。
 
